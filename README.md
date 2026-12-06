@@ -1,50 +1,237 @@
 # pve-snmp-memory
 
-Guest-observed RAM usage for SNMP-enabled QEMU guests on Proxmox VE, including RouterOS. The collector polls HOST-RESOURCES-MIB every 10 seconds by default and writes atomic byte-count cache files under /run/proxmox-rmem. The intended PVE integration accepts data younger than the configured TTL (default 30 seconds), preserves memhost, and otherwise falls back to native reporting.
+[![CI](https://github.com/ledthang/pve-snmp-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ledthang/pve-snmp-memory/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![PVE package](https://img.shields.io/badge/qemu--server-9.2.20-orange)
 
-## Collector setup (development preview)
+**Guest-reported RAM usage for SNMP-enabled virtual machines on Proxmox VE.**
 
-Install python3 and snmp, then as root:
+Proxmox may report QEMU process memory rather than actual guest memory usage when balloon statistics are unavailable. This is particularly noticeable with MikroTik RouterOS CHR, where a mostly idle VM can appear to consume all of its allocated RAM.
 
-```sh
-install -d /opt/pve-snmp-memory
-install -m 0644 collector.py /opt/pve-snmp-memory/
-install -m 0600 config.example.json /etc/pve-snmp-memory.json
-# Edit the config with actual VM IDs, addresses and SNMP credentials.
-install -m 0644 pve-snmp-memory.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now pve-snmp-memory
-journalctl -u pve-snmp-memory -f
+This project collects guest memory usage over SNMP and exposes it through the existing PVE VM status paths, without changing guest RAM allocation or hiding host-side memory consumption.
+
+### Example
+
+Observed on a running RouterOS 7 VM with 2 GiB allocated RAM:
+
+| Metric | Native PVE | With pve-snmp-memory |
+| --- | ---: | ---: |
+| Guest memory (`mem`) | ~2,103 MiB | ~275 MiB |
+| Host memory (`memhost`) | ~2,103 MiB | ~2,103 MiB |
+| Allocated RAM (`maxmem`) | 2,048 MiB | 2,048 MiB |
+| Reported guest utilization | ~103% | ~13.4% |
+
+These are measurements from one test VM, not a reduction in physical memory consumption.
+
+## Features
+
+- SNMPv2c and SNMPv3 through Net-SNMP; automatic RAM storage index discovery or explicit index.
+- Configurable polling interval, cache TTL and parallel polling.
+- Atomic local cache; no SNMP requests in the PVE status path.
+- Shared override logic for fast and full VM status queries.
+- Native memory fallback for missing, expired or invalid cache data.
+- Preserves `memhost` and `maxmem`; does not reclaim RAM or modify VM configuration.
+- Version-gated patching, package checksum verification, versioned backups and guarded rollback.
+- In-place upgrades, idempotent installation and systemd lifecycle management.
+
+## Compatibility
+
+| Component | Support |
+| --- | --- |
+| Proxmox VE | Installed `qemu-server` package **9.2.20 only** |
+| Guest | RouterOS 7 verified; other HOST-RESOURCES-MIB agents may work |
+| SNMP | v2c / v3 |
+| Dependencies | Python 3, Net-SNMP CLI, Perl and systemd |
+
+> [!WARNING]
+> This project modifies the package-owned file `/usr/share/perl5/PVE/QemuServer.pm`. It is not an official Proxmox extension. Back up the node first, remove any previous unmanaged patch, and install during a maintenance window. The installer and uninstaller restart PVE management services, which may affect active API sessions or tasks. No guest restart is requested.
+
+## Quick start
+
+Run on the PVE host as root:
+
+```bash
+apt install -y git python3 snmp
+git clone https://github.com/ledthang/pve-snmp-memory.git
+cd pve-snmp-memory
+sh install.sh
 ```
 
-Each VM accepts Net-SNMP command options in snmp_args, including SNMPv2c or SNMPv3. Prefer SNMPv3 authPriv; restrict configuration permissions. Credentials passed as command arguments may be visible locally. Omit index to discover a unique hrStorageRam row; RouterOS commonly uses index 65536 (verify on your device).
+The first invocation creates the example configuration if none exists and exits. Edit it before running the installer again:
 
-## PVE integration (experimental)
+```bash
+nano /etc/pve-snmp-memory.json
+sh install.sh
+```
 
-Supported package: qemu-server 9.2.20 only. Back up the node and remove any previous manual patch before installation. Run `apt install python3 snmp`, then `sh install.sh`. On first invocation the example config is installed; edit it and rerun. Review the patch with `python3 /opt/pve-snmp-memory/patcher.py status`, The installer restarts pvestatd, pvedaemon and pveproxy; run during a maintenance window.
+The installer verifies the package, applies the patch, enables the collector and restarts the management services.
 
-The patch changes only mem for running VMs with a fresh valid cache value no greater than maxmem; memhost is unchanged. Cache expires after the configured TTL (default 30 seconds). No SNMP calls occur in the PVE API path. The patcher checks the package version and source anchor, backs up the original, checks Perl syntax and restores on failure. It refuses to restore over unrelated modifications.
+## Configuration
 
-After package upgrades, run status again; do not apply to new versions without reviewing the changed source. No automatic re-patching is enabled.
+Configuration file: `/etc/pve-snmp-memory.json` (root-owned, mode 0600 recommended).
 
-Validate with `pvesh get /nodes/$(hostname)/qemu --output-format json`, compare mem with SNMP values and run a guest memory stress test. Stop the collector and verify fallback after 30 seconds. Use `sh uninstall.sh` for rollback, which also restarts PVE services. Configuration and original backup are retained.
+```json
+{
+  "poll_interval_seconds": 10,
+  "cache_ttl_seconds": 30,
+  "max_workers": 8,
+  "vms": {
+    "101": {
+      "host": "192.0.2.1",
+      "snmp_args": ["-v2c", "-c", "REPLACE_ME"],
+      "index": 65536
+    }
+  }
+}
+```
 
-Run source-transform unit tests with `python3 -m unittest discover -s tests`. Live integration verified on RouterOS 7 and qemu-server 9.2.20: fast/full API, collector stop/start fallback and recovery, and in-place upgrade. Uninstall and reinstall verified on a live node. Stale-cache expiry is covered by automated regression tests but not separately verified on a live node. This is an experimental patch to a package-owned file.
+Replace the VM ID, address and SNMP credentials with your own values. Add another entry under `vms` for each monitored guest.
 
-Managed patches can be upgraded in place by rerunning install.sh; the original backup is retained. Both fast and full VM status paths apply the same cached memory override.
+| Setting | Default | Description |
+| --- | ---: | --- |
+| `poll_interval_seconds` | 10 | Time between polling-cycle starts, 1–3600 seconds |
+| `cache_ttl_seconds` | 30 | Maximum accepted sample age, 2–86400 seconds |
+| `max_workers` | 8 | Concurrent VM polling workers, 1–64 |
+| `vms.<vmid>.host` | Required | Reachable SNMP agent address |
+| `vms.<vmid>.snmp_args` | Required | Net-SNMP authentication/version arguments |
+| `vms.<vmid>.index` | Auto-discover | Optional RAM storage row index |
 
-## Backup and upgrade safety
+Global settings must be integers, and TTL must exceed the polling interval. A TTL at least three times the interval is a useful starting point; allow additional headroom for SNMP latency and multiple polling batches. If a polling cycle takes longer than the interval, the next cycle starts after it finishes.
 
-The original module must match the installed qemu-server package MD5 manifest. The patcher retains an immutable-by-policy versioned backup under `/var/lib/pve-snmp-memory/<version>/original.pm`, migrating a verified legacy backup without deleting it. Managed patches are checked using SHA256. If the package checksum, version or managed hash differs, stop and investigate; no automatic package-upgrade patching. The installer and uninstaller restart management services, not guest VMs. Schedule a maintenance window because active API sessions/tasks may be affected.
+The collector reloads configuration at the beginning of each cycle. No service restart is required for configuration changes after installing the current code. Updated TTL applies to the next successful sample; an existing sample retains its original TTL until replaced or expired. Older configurations containing only `vms` use the defaults.
 
-## Runtime configuration
+### RouterOS: verify SNMP
 
-Edit `/etc/pve-snmp-memory.json`. Optional top-level keys:
+Enable SNMP on the guest, restrict permitted source addresses to the PVE host, and verify connectivity from PVE:
 
-| Key | Default | Valid range |
-| --- | --- | --- |
-| poll_interval_seconds | 10 | 1–3600 |
-| cache_ttl_seconds | 30 | 2–86400; greater than interval |
-| max_workers | 8 | 1–64 |
+```bash
+snmpwalk -v2c -c 'COMMUNITY' ROUTER_IP .1.3.6.1.2.1.25.2.3.1.3
+```
 
-All values must be integers. Existing configurations containing only vms remain valid. The collector rereads the file at the beginning of each polling cycle. New TTL values apply on the next successful measurement; failed polls retain the previous record and its original TTL until expiry. Choose a TTL that allows for SNMP latency and multiple polling batches. Cache records now contain used bytes on the first line and TTL seconds on the second. Legacy one-line records default to 30 seconds. Invalid TTL records fall back to native PVE memory. To inspect memory alone, use `head -n 1 /run/proxmox-rmem/101`. After upgrading the code once, configuration changes require no PVE restart.
+Find the RAM row and use its final OID component as the index. RouterOS often uses `65536`, but verify it on your device. Omit `index` to discover a unique `hrStorageRam` row automatically.
+
+For example, inspect the allocation unit and used units:
+
+```bash
+snmpget -v2c -c 'COMMUNITY' -Oqv ROUTER_IP \
+  .1.3.6.1.2.1.25.2.3.1.4.65536 \
+  .1.3.6.1.2.1.25.2.3.1.6.65536
+```
+
+Their product is the guest-reported used memory in bytes. The collector also validates the total storage size.
+
+### Security
+
+Prefer SNMPv3 with authPriv where available. Pass the appropriate Net-SNMP arguments through `snmp_args`. Protect the configuration file and never commit real credentials. Command-line SNMP credentials may be visible to local processes/users; use a trusted management network and restrict SNMP access.
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[SNMP-enabled guests] -->|Background polling| B[Python collector]
+    B -->|Atomic publish| C["/run/proxmox-rmem/VMID"]
+    D["PVE vmstatus()"] --> E{Fast or full status}
+    E --> F[Native fast status]
+    E --> G[Full status and QMP]
+    F --> H{Fresh valid cache?}
+    G --> H
+    C --> H
+    H -->|Yes| I[Override mem only]
+    H -->|No| J[Keep native memory]
+    I --> K[Return VM status]
+    J --> K
+```
+
+The collector queries HOST-RESOURCES-MIB and publishes one file per VM. Each record contains used bytes on the first line and TTL seconds on the second. The modification time represents sample publication time. Legacy single-line records use the default 30-second TTL.
+
+Both fast and full PVE status paths use the same cache-validation helper. Only running VMs with valid samples between zero and `maxmem` are overridden. A failed poll leaves the last sample available until its TTL expires. No network I/O occurs in the override itself.
+
+## Operations
+
+### Verify installation
+
+```bash
+systemctl status pve-snmp-memory
+python3 /opt/pve-snmp-memory/patcher.py status
+pvesh get /nodes/$(hostname)/qemu --output-format json-pretty
+pvesh get /nodes/$(hostname)/qemu/101/status/current --output-format json-pretty
+```
+
+Compare `mem` with the cached sample; `memhost` continues to report native host memory.
+
+### Monitor the collector
+
+```bash
+journalctl -u pve-snmp-memory -f
+watch -n 1 'stat -c "%y" /run/proxmox-rmem/101; head -n 1 /run/proxmox-rmem/101'
+```
+
+The collector logs errors rather than every successful poll. Replace 101 with your VM ID.
+
+### Upgrade
+
+```bash
+cd pve-snmp-memory
+git pull --ff-only
+sh install.sh
+```
+
+Managed patches are regenerated from the verified original backup, not stacked on the previous patch. Configuration and existing backups are retained.
+
+After upgrading PVE itself, check the installed package version and patch status:
+
+```bash
+dpkg-query -W qemu-server
+python3 /opt/pve-snmp-memory/patcher.py status
+```
+
+Package updates may replace the patched module. There is no automatic re-patching, and unsupported package versions are rejected.
+
+### Uninstall
+
+```bash
+cd pve-snmp-memory
+sh uninstall.sh
+dpkg -V qemu-server
+```
+
+The uninstaller verifies and restores the original module, disables the collector, removes its installed code and unit, and restarts PVE management services. Configuration and backups remain for future reinstalls.
+
+### Backup locations
+
+| Path | Purpose |
+| --- | --- |
+| `/var/lib/pve-snmp-memory/<version>/original.pm` | Original package module, never overwritten with different content |
+| `/var/lib/pve-snmp-memory/patch.json` | Original/patched SHA256 and package version |
+| `/var/lib/pve-snmp-memory/lock` | Patch-operation lock |
+| `/run/proxmox-rmem/<vmid>` | Volatile sample cache |
+
+The patcher verifies the original against the installed dpkg checksum manifest, checks managed hashes, and runs a Perl syntax check after patching or restoring. A syntax-check failure restores the preceding module. If an unmanaged modification or checksum mismatch is detected, investigate rather than force an overwrite.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| No cache file | SNMP reachability, credentials, RAM index and collector journal |
+| Cache exists but memory is native | File age, VM ID, TTL, sample bounds and patch status |
+| Memory returns to native during an outage | Expected fallback; check SNMP connectivity |
+| Patch rejected | Installed package version, unmanaged edits or backup integrity |
+| Subroutine redefined warnings during syntax check | Observed on both original and patched PVE modules in testing; confirm the final syntax result is OK |
+
+To test fallback and recovery, stop the collector, query VM status, then start it again and wait for a successful poll. Stopping the service removes its runtime directory; this verifies missing-cache fallback, not stale-cache expiration independently.
+
+## Development and validation
+
+```bash
+python3 -m compileall -q collector.py patcher.py tests
+sh -n install.sh && sh -n uninstall.sh
+python3 -m unittest discover -s tests -v
+```
+
+Live-tested on RouterOS 7 with `qemu-server 9.2.20`: polling, fast/full API override, host-memory preservation, stop/start fallback and recovery, managed upgrade, backup migration, uninstall and reinstall with uninterrupted guest uptime.
+
+Automated tests cover source transformation, cache validation, TTL and configuration settings. Live testing of configurable TTL, stale-cache expiry and compatibility with future PVE packages remains pending. See [CI](https://github.com/ledthang/pve-snmp-memory/actions) for the current automated test status and [CHANGELOG.md](CHANGELOG.md) for changes.
+
+## License
+
+[MIT](LICENSE). Not affiliated with Proxmox or MikroTik.
