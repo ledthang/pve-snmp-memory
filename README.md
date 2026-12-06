@@ -19,8 +19,14 @@ journalctl -u pve-snmp-memory -f
 
 Each VM accepts Net-SNMP command options in snmp_args, including SNMPv2c or SNMPv3. Prefer SNMPv3 authPriv; restrict configuration permissions. Credentials passed as command arguments may be visible locally. Omit index to discover a unique hrStorageRam row; RouterOS commonly uses index 65536 (verify on your device).
 
-## Status
+## PVE integration (experimental)
 
-Collector source is implemented but not yet live-tested in this repository. PVE status-path patch and rollback are not included yet; do not expect the GUI to change from installing the collector alone. The previous manual proof of concept targeted qemu-server 9.2.20. Review the installed source before patching.
+Supported package: qemu-server 9.2.20 only. Back up the node and remove any previous manual patch before installation. Run `apt install python3 snmp`, then `sh install.sh`. On first invocation the example config is installed; edit it and rerun. Review the patch with `python3 /opt/pve-snmp-memory/patcher.py status`, then restart `pvestatd` and `pvedaemon` during a maintenance window.
 
-To uninstall the collector: disable and stop the service, remove its unit and /opt/pve-snmp-memory, then run systemctl daemon-reload. Remove the configuration separately if no longer needed.
+The patch changes only mem for running VMs with a fresh valid cache value no greater than maxmem; memhost is unchanged. Cache expires after 30 seconds. No SNMP calls occur in the PVE API path. The patcher checks the package version and source anchor, backs up the original, checks Perl syntax and restores on failure. It refuses to restore over unrelated modifications.
+
+After package upgrades, run status again; do not apply to new versions without reviewing the changed source. No automatic re-patching is enabled.
+
+Validate with `pvesh get /nodes/$(hostname)/qemu --output-format json`, compare mem with SNMP values and run a guest memory stress test. Stop the collector and verify fallback after 30 seconds. Use `sh uninstall.sh` for rollback, then restart the PVE services. Configuration and original backup are retained.
+
+Run source-transform unit tests with `python3 -m unittest discover -s tests`. Live integration has not yet been verified. This is an experimental patch to a package-owned file.
