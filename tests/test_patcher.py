@@ -1,7 +1,8 @@
 import unittest
 from patcher import transform, MARK
 
-SOURCE = """    foreach my $vmid (keys %$list) {
+SOURCE = """    return $res if !$full;
+    foreach my $vmid (keys %$list) {
         $qmpclient->queue_cmd(vm_qmp_peer($vmid), $statuscb, 'query-status');
     }
     $qmpclient->queue_execute(undef, 2);
@@ -14,6 +15,8 @@ class TestTransform(unittest.TestCase):
         self.assertIn(MARK, result)
         self.assertLess(result.index(MARK), result.index("return $res"))
         self.assertNotIn("->{memhost} =", result)
+        self.assertLess(result.index("$rmem_override->() if !$full;"), result.index("return $res if !$full;"))
+        self.assertIn("queue_execute(undef, 2);\n    $rmem_override->();", result)
     def test_missing(self):
         with self.assertRaises(ValueError):
             transform("return 1;")

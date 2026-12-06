@@ -49,7 +49,17 @@ def transform(source):
     if "query-status" not in context or "keys %$list" not in context:
         raise ValueError("unexpected QMP status context")
     block = "\n" + "\n".join(m[1] + line if line else "" for line in BLOCK.strip().splitlines())
-    return source[:m.end()] + block + source[m.end():]
+    fast = list(re.finditer(r"(?m)^([ \t]*)return \$res if !\$full;[ \t]*$", source))
+    if len(fast) != 1 or fast[0].start() >= m.start():
+        raise ValueError("unexpected fast status return")
+    f = fast[0]
+    body = BLOCK.strip().splitlines()[1:-1]
+    helper = "\n".join([f[1] + MARK, f[1] + "my $rmem_override = sub {",
+                        *[f[1] + "    " + line for line in body],
+                        f[1] + "};", f[1] + "# pve-snmp-memory end",
+                        f[1] + "$rmem_override->() if !$full;"]) + "\n"
+    return (source[:f.start()] + helper + source[f.start():m.end()]
+            + "\n" + m[1] + "$rmem_override->();" + source[m.end():])
 
 def atomic_write(path, data, reference):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
@@ -106,7 +116,23 @@ def main():
         raise SystemExit(f"unsupported qemu-server {version}; review source before extending support")
     if MARK.encode() in current:
         if metadata.exists() and digest(current) == json.loads(metadata.read_text())["patched"]:
-            print("already patched")
+            original = backup.read_bytes()
+            meta = json.loads(metadata.read_text())
+            if digest(original) != meta["original"]:
+                raise SystemExit("backup hash mismatch")
+            updated = transform(original.decode()).encode()
+            if updated == current:
+                print("already patched")
+                return
+            atomic_write(TARGET, updated, TARGET)
+            try:
+                check(TARGET)
+            except Exception:
+                atomic_write(TARGET, current, TARGET)
+                raise
+            meta["patched"] = digest(updated)
+            metadata.write_text(json.dumps(meta))
+            print("managed patch upgraded; original backup retained")
             return
         raise SystemExit("unmanaged patch; remove manually first")
     patched = transform(current.decode()).encode()

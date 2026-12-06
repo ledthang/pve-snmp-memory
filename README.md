@@ -30,3 +30,5 @@ After package upgrades, run status again; do not apply to new versions without r
 Validate with `pvesh get /nodes/$(hostname)/qemu --output-format json`, compare mem with SNMP values and run a guest memory stress test. Stop the collector and verify fallback after 30 seconds. Use `sh uninstall.sh` for rollback, then restart the PVE services. Configuration and original backup are retained.
 
 Run source-transform unit tests with `python3 -m unittest discover -s tests`. Live integration has not yet been verified. This is an experimental patch to a package-owned file.
+
+Managed patches can be upgraded in place by rerunning install.sh; the original backup is retained. Both fast and full VM status paths apply the same cached memory override.
