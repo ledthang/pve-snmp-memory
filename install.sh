@@ -14,6 +14,6 @@ fi
 python3 /opt/pve-snmp-memory/patcher.py apply
 install -m 0644 pve-snmp-memory.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now pve-snmp-memory.service
+systemctl enable pve-snmp-memory.service
 systemctl restart pve-snmp-memory.service
-echo "Restart pvestatd and pvedaemon during a suitable maintenance window."
+systemctl restart pvestatd pvedaemon pveproxy

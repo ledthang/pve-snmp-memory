@@ -6,4 +6,5 @@ systemctl disable --now pve-snmp-memory.service
 rm -f /etc/systemd/system/pve-snmp-memory.service
 rm -f /opt/pve-snmp-memory/collector.py /opt/pve-snmp-memory/patcher.py
 systemctl daemon-reload
-echo "Config and backup retained. Restart pvestatd and pvedaemon."
+systemctl restart pvestatd pvedaemon pveproxy
+echo "Config and backup retained."

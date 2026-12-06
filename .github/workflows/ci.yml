@@ -1,0 +1,14 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m compileall -q collector.py patcher.py tests
+      - run: sh -n install.sh && sh -n uninstall.sh
+      - run: python3 -m unittest discover -s tests -v

@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
+import fcntl
 import subprocess
 import tempfile
 
@@ -48,7 +48,6 @@ def transform(source):
     context = source[max(0, m.start()-2500):m.start()]
     if "query-status" not in context or "keys %$list" not in context:
         raise ValueError("unexpected QMP status context")
-    block = "\n" + "\n".join(m[1] + line if line else "" for line in BLOCK.strip().splitlines())
     fast = list(re.finditer(r"(?m)^([ \t]*)return \$res if !\$full;[ \t]*$", source))
     if len(fast) != 1 or fast[0].start() >= m.start():
         raise ValueError("unexpected fast status return")
@@ -78,15 +77,54 @@ def atomic_write(path, data, reference):
 def check(path):
     subprocess.run(["perl", "-c", str(path)], check=True)
 
+def verify_package(data):
+    manifest = Path("/var/lib/dpkg/info/qemu-server.md5sums")
+    relative = str(TARGET).lstrip("/")
+    matches = [line.split()[0] for line in manifest.read_text().splitlines()
+               if len(line.split()) == 2 and line.split()[1] == relative]
+    if len(matches) != 1 or hashlib.md5(data).hexdigest() != matches[0]:
+        raise SystemExit("source differs from installed package checksum; refusing to patch or restore")
+
+def save_backup(version, original):
+    verify_package(original)
+    directory = STATE / version
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory / "original.pm"
+    if path.exists():
+        if path.read_bytes() != original:
+            raise SystemExit("versioned backup differs; refusing overwrite")
+    else:
+        atomic_write(path, original, TARGET)
+    return path
+
+def save_metadata(path, meta):
+    # The state directory is root-only; replace metadata atomically.
+    if not path.exists():
+        path.touch(mode=0o600)
+    atomic_write(path, json.dumps(meta).encode(), path)
+
 def main():
+    if os.geteuid() != 0:
+        raise SystemExit("run as root")
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    with (STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run()
+
+def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["apply", "remove", "status"])
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("run as root")
     current = TARGET.read_bytes()
-    backup = STATE / "original.pm"
     metadata = STATE / "patch.json"
+    version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "qemu-server"], text=True).strip()
+    if not re.fullmatch(r"[0-9A-Za-z.+:~\-]+", version):
+        raise SystemExit("invalid package version")
+    backup = STATE / version / "original.pm"
+    if not backup.exists():
+        backup = STATE / "original.pm"  # legacy migration
     if args.action == "status":
         if MARK.encode() not in current:
             print("not patched")
@@ -100,7 +138,10 @@ def main():
             print("not patched; no restore needed")
             return
         meta = json.loads(metadata.read_text())
+        if meta["version"] != version:
+            raise SystemExit("installed version differs from backup")
         original = backup.read_bytes()
+        verify_package(original)
         if digest(current) != meta["patched"] or digest(original) != meta["original"]:
             raise SystemExit("hash mismatch; refusing to overwrite changes")
         atomic_write(TARGET, original, TARGET)
@@ -118,8 +159,11 @@ def main():
         if metadata.exists() and digest(current) == json.loads(metadata.read_text())["patched"]:
             original = backup.read_bytes()
             meta = json.loads(metadata.read_text())
+            if meta["version"] != version:
+                raise SystemExit("installed version differs from backup")
             if digest(original) != meta["original"]:
                 raise SystemExit("backup hash mismatch")
+            save_backup(version, original)
             updated = transform(original.decode()).encode()
             if updated == current:
                 print("already patched")
@@ -131,14 +175,14 @@ def main():
                 atomic_write(TARGET, current, TARGET)
                 raise
             meta["patched"] = digest(updated)
-            metadata.write_text(json.dumps(meta))
+            save_metadata(metadata, meta)
             print("managed patch upgraded; original backup retained")
             return
         raise SystemExit("unmanaged patch; remove manually first")
     patched = transform(current.decode()).encode()
     STATE.mkdir(mode=0o700, exist_ok=True)
-    backup.write_bytes(current)
-    metadata.write_text(json.dumps({"original": digest(current), "patched": digest(patched), "version": version}))
+    save_backup(version, current)
+    save_metadata(metadata, {"original": digest(current), "patched": digest(patched), "version": version})
     atomic_write(TARGET, patched, TARGET)
     try:
         check(TARGET)
