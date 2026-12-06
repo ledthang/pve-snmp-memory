@@ -37,13 +37,27 @@ def measure(vm):
         raise ValueError("invalid storage counters")
     return unit * used
 
-def publish(vmid, value):
+def settings(config):
+    defaults = {"poll_interval_seconds": 10, "cache_ttl_seconds": 30, "max_workers": 8}
+    limits = {"poll_interval_seconds": (1, 3600), "cache_ttl_seconds": (2, 86400), "max_workers": (1, 64)}
+    result = {}
+    for name, default in defaults.items():
+        value = config.get(name, default)
+        low, high = limits[name]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} must be an integer between {low} and {high}")
+        result[name] = value
+    if result["cache_ttl_seconds"] <= result["poll_interval_seconds"]:
+        raise ValueError("cache_ttl_seconds must exceed poll_interval_seconds")
+    return result
+
+def publish(vmid, value, ttl=30):
     if not re.fullmatch(r"[1-9][0-9]*", str(vmid)):
         raise ValueError("invalid VM ID")
     with tempfile.NamedTemporaryFile(mode="w", dir=CACHE, delete=False) as f:
         tmp = Path(f.name)
         try:
-            f.write(f"{value}\n")
+            f.write(f"{value}\n{ttl}\n")
             f.flush()
             os.fchmod(f.fileno(), 0o644)
             os.replace(tmp, CACHE / str(vmid))
@@ -52,22 +66,25 @@ def publish(vmid, value):
 
 def main():
     CACHE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    interval = 10
     while True:
         start = time.monotonic()
         try:
             config = json.loads(CONFIG.read_text())
+            options = settings(config)
+            interval = options["poll_interval_seconds"]
             from concurrent.futures import ThreadPoolExecutor
             def poll(item):
                 vmid, vm = item
                 try:
-                    publish(vmid, measure(vm))
+                    publish(vmid, measure(vm), options["cache_ttl_seconds"])
                 except Exception as exc:
                     print(f"VM {vmid}: {type(exc).__name__}", flush=True)
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=options["max_workers"]) as pool:
                 list(pool.map(poll, config["vms"].items()))
         except Exception as exc:
-            print(f"Configuration: {type(exc).__name__}", flush=True)
-        time.sleep(max(0, 10 - (time.monotonic() - start)))
+            print(f"Configuration: {type(exc).__name__}: {exc}" if isinstance(exc, ValueError) else f"Configuration: {type(exc).__name__}", flush=True)
+        time.sleep(max(0, interval - (time.monotonic() - start)))
 
 if __name__ == "__main__":
     main()

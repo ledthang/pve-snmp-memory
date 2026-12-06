@@ -11,7 +11,7 @@ class TestCache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "101"
             script = 'my $res = {101 => {pid=>42, maxmem=>1000, mem=>900, memhost=>900}};' + BLOCK.replace("/run/proxmox-rmem", directory) + 'print "$res->{101}->{mem},$res->{101}->{memhost}";'
-            for value, age, expected in [(None, 0, 900), ("123\n", 0, 123), ("123\n", 35, 900), ("123\n", -60, 900), ("bad\n", 0, 900), ("1001\n", 0, 900), ("0\n", 0, 0)]:
+            for value, age, expected in [(None, 0, 900), ("123\n", 0, 123), ("123\n", 35, 900), ("123\n", -60, 900), ("bad\n", 0, 900), ("1001\n", 0, 900), ("0\n", 0, 0), ("123\n60\n", 35, 123), ("123\n5\n", 10, 900), ("123\nbad\n", 0, 900), ("123\n0\n", 0, 900), ("123\n99999\n", 0, 900)]:
                 with self.subTest(value=value, age=age):
                     path.unlink(missing_ok=True)
                     if value is not None:

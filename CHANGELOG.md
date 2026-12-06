@@ -9,3 +9,5 @@
 - CI source-transform and Perl cache regression tests.
 
 Pending: CI results, live uninstall/restore, stale-cache and package upgrade validation.
+
+- Configurable polling interval, per-record cache TTL and worker concurrency, with backward-compatible defaults and configuration validation.

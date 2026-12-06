@@ -1,4 +1,7 @@
 {
+  "poll_interval_seconds": 10,
+  "cache_ttl_seconds": 30,
+  "max_workers": 8,
   "vms": {
     "101": {
       "host": "192.0.2.1",

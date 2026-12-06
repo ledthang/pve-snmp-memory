@@ -25,8 +25,15 @@ foreach my $rmem_id (keys %$res) {
         my @rmem_stat = stat($rmem_fh);
         my $rmem_age = @rmem_stat ? time() - $rmem_stat[9] : -1;
         my $rmem_value = <$rmem_fh>;
+        my $rmem_ttl_line = <$rmem_fh>;
         close($rmem_fh);
-        next unless $rmem_age >= 0 && $rmem_age < 30;
+        my $rmem_ttl = 30; # Legacy one-line cache records
+        if (defined($rmem_ttl_line)) {
+            next unless $rmem_ttl_line =~ /\A([0-9]{1,5})\n?\z/;
+            $rmem_ttl = 0 + $1;
+            next unless $rmem_ttl >= 2 && $rmem_ttl <= 86400;
+        }
+        next unless $rmem_age >= 0 && $rmem_age < $rmem_ttl;
         next unless defined($rmem_value) && $rmem_value =~ /\A([0-9]{1,16})\n?\z/;
         my $rmem_bytes = 0 + $1;
         next if $rmem_bytes > $rmem_vm->{maxmem};
