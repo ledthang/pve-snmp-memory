@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ledthang/pve-snmp-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ledthang/pve-snmp-memory/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![PVE package](https://img.shields.io/badge/qemu--server-9.2.20-orange)
+![PVE package](https://img.shields.io/badge/qemu--server-9.2.20--9.2.24-orange)
 
 **Guest-reported RAM usage for SNMP-enabled virtual machines on Proxmox VE.**
 
@@ -38,7 +38,7 @@ These are measurements from one test VM, not a reduction in physical memory cons
 
 | Component | Support |
 | --- | --- |
-| Proxmox VE | Installed `qemu-server` package **9.2.20 only** |
+| Proxmox VE | Installed `qemu-server` package **9.2.20 through 9.2.24 (inclusive)**; endpoints live-tested |
 | Guest | RouterOS 7 verified; other HOST-RESOURCES-MIB agents may work |
 | SNMP | v2c / v3 |
 | Dependencies | Python 3, Net-SNMP CLI, Perl and systemd |
@@ -65,6 +65,20 @@ sh install.sh
 ```
 
 The installer verifies the package, applies the patch, enables the collector and restarts the management services.
+
+### Compatibility preflight and experimental versions
+
+The default version range is inclusive, using Debian package-version comparison. Versions between the tested endpoints are permitted but have not all been live-tested.
+
+```bash
+sh install.sh --check          # Check supported version, source, backup and candidate syntax
+sh install.sh --check --force  # Same checks on an out-of-range version
+sh install.sh --force          # Attempt installation on an out-of-range version
+```
+
+The check mode does not patch the installed module or restart services (it may create the patch state directory and lock). The force option bypasses **only** the version range, not package checksum verification, managed patch hashes, backup integrity, source anchors/context or Perl syntax checks. Detected conflicts abort rather than overwrite another patch. A successful preflight does not guarantee runtime compatibility. Use a maintenance window, verify both status paths after applying, and run `sh uninstall.sh` to restore the verified original if necessary. Rollback can refuse if the installed package or module has changed since patching.
+
+The same options are available directly as `python3 patcher.py check --force` and `python3 patcher.py apply --force`; direct apply does not restart services.
 
 ## Configuration
 
@@ -185,7 +199,7 @@ dpkg-query -W qemu-server
 python3 /opt/pve-snmp-memory/patcher.py status
 ```
 
-Package updates may replace the patched module. There is no automatic re-patching, and unsupported package versions are rejected.
+Package updates may replace the patched module. There is no automatic re-patching, and versions outside the supported range are rejected by default. Use the experimental preflight and force options above only after reviewing the new package.
 
 ### Uninstall
 
@@ -215,7 +229,7 @@ The patcher verifies the original against the installed dpkg checksum manifest, 
 | No cache file | SNMP reachability, credentials, RAM index and collector journal |
 | Cache exists but memory is native | File age, VM ID, TTL, sample bounds and patch status |
 | Memory returns to native during an outage | Expected fallback; check SNMP connectivity |
-| Patch rejected | Installed package version, unmanaged edits or backup integrity |
+| Patch rejected | Run `sh install.sh --check`; inspect version, source anchors, package checksum, unmanaged edits or backup integrity |
 | Subroutine redefined warnings during syntax check | Observed on both original and patched PVE modules in testing; confirm the final syntax result is OK |
 
 To test fallback and recovery, stop the collector, query VM status, then start it again and wait for a successful poll. Stopping the service removes its runtime directory; this verifies missing-cache fallback, not stale-cache expiration independently.
@@ -229,6 +243,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 Live-tested on RouterOS 7 with `qemu-server 9.2.20`: polling, fast/full API override, host-memory preservation, stop/start fallback and recovery, managed upgrade, backup migration, uninstall and reinstall with uninterrupted guest uptime.
+
+On `qemu-server 9.2.24`, source transformation, Perl syntax, installation, collector startup and the list API memory override with preserved host memory were verified on a live RouterOS VM. Full-status API, TTL expiry and rollback were not separately live-tested on this version.
 
 Automated tests cover source transformation, cache validation, TTL and configuration settings. Live testing of configurable TTL, stale-cache expiry and compatibility with future PVE packages remains pending. See [CI](https://github.com/ledthang/pve-snmp-memory/actions) for the current automated test status and [CHANGELOG.md](CHANGELOG.md) for changes.
 
