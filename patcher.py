@@ -12,6 +12,8 @@ import tempfile
 
 TARGET = Path("/usr/share/perl5/PVE/QemuServer.pm")
 STATE = Path("/var/lib/pve-snmp-memory")
+MIN_VERSION = "9.2.20"
+MAX_VERSION = "9.2.24"
 MARK = "# pve-snmp-memory begin"
 ANCHOR = re.compile(r"(?m)^([ \t]*)\$qmpclient->queue_execute\(undef, 2\);[ \t]*$")
 BLOCK = r"""
@@ -42,6 +44,17 @@ foreach my $rmem_id (keys %$res) {
 }
 # pve-snmp-memory end
 """
+def supported_version(version):
+    return all(subprocess.run(["dpkg", "--compare-versions", version, op, bound]).returncode == 0
+               for op, bound in (("ge", MIN_VERSION), ("le", MAX_VERSION)))
+
+def prepare_patch(source):
+    verify_package(source)
+    try:
+        return transform(source.decode()).encode()
+    except (ValueError, UnicodeError) as exc:
+        raise SystemExit(f"patch conflict: {exc}; source left unchanged") from exc
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -120,8 +133,11 @@ def main():
 
 def run():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["apply", "remove", "status"])
+    parser.add_argument("action", choices=["apply", "remove", "status", "check"])
+    parser.add_argument("--force", action="store_true", help="allow untested package versions; never bypass integrity checks")
     args = parser.parse_args()
+    if args.force and args.action not in ("apply", "check"):
+        parser.error("--force requires apply or check")
     if os.geteuid() != 0:
         raise SystemExit("run as root")
     current = TARGET.read_bytes()
@@ -159,9 +175,31 @@ def run():
             raise
         print("restored original; restart pvestatd and pvedaemon")
         return
-    version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "qemu-server"], text=True).strip()
-    if version != "9.2.20":
-        raise SystemExit(f"unsupported qemu-server {version}; review source before extending support")
+    if not supported_version(version):
+        warning = f"qemu-server {version} outside supported range {MIN_VERSION}–{MAX_VERSION}"
+        if not args.force:
+            raise SystemExit(warning + "; use --force to attempt guarded patching")
+        print("WARNING: " + warning + "; runtime compatibility not guaranteed")
+    if args.action == "check":
+        original = current
+        if MARK.encode() in current:
+            if not metadata.exists() or not backup.exists():
+                raise SystemExit("patch conflict: managed metadata or backup missing")
+            meta = json.loads(metadata.read_text())
+            original = backup.read_bytes()
+            if (meta["version"] != version or digest(current) != meta["patched"]
+                    or digest(original) != meta["original"]):
+                raise SystemExit("patch conflict: managed version or hash mismatch")
+        candidate = prepare_patch(original)
+        versioned = STATE / version / "original.pm"
+        if versioned.exists() and versioned.read_bytes() != original:
+            raise SystemExit("patch conflict: versioned backup differs")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "QemuServer.pm"
+            path.write_bytes(candidate)
+            check(path)
+        print("Preflight OK: no detected source or backup conflict; runtime compatibility not verified")
+        return
     if MARK.encode() in current:
         if metadata.exists() and digest(current) == json.loads(metadata.read_text())["patched"]:
             original = backup.read_bytes()
@@ -171,7 +209,7 @@ def run():
             if digest(original) != meta["original"]:
                 raise SystemExit("backup hash mismatch")
             save_backup(version, original)
-            updated = transform(original.decode()).encode()
+            updated = prepare_patch(original)
             if updated == current:
                 print("already patched")
                 return
@@ -185,8 +223,8 @@ def run():
             save_metadata(metadata, meta)
             print("managed patch upgraded; original backup retained")
             return
-        raise SystemExit("unmanaged patch; remove manually first")
-    patched = transform(current.decode()).encode()
+        raise SystemExit("patch conflict: unmanaged or modified patch; investigate before applying")
+    patched = prepare_patch(current)
     STATE.mkdir(mode=0o700, exist_ok=True)
     save_backup(version, current)
     save_metadata(metadata, {"original": digest(current), "patched": digest(patched), "version": version})
@@ -196,7 +234,7 @@ def run():
     except Exception:
         atomic_write(TARGET, current, TARGET)
         raise
-    print("patched; restart pvestatd and pvedaemon")
+    print("patched; no detected source conflict; restart pvestatd and pvedaemon")
 
 if __name__ == "__main__":
     main()
