@@ -10,30 +10,6 @@ Proxmox may report QEMU process memory rather than actual guest memory usage whe
 
 This project collects guest memory usage over SNMP and exposes it through the existing PVE VM status paths, without changing guest RAM allocation or hiding host-side memory consumption.
 
-### Example
-
-Observed on a running RouterOS 7 VM with 2 GiB allocated RAM:
-
-| Metric | Native PVE | With pve-snmp-memory |
-| --- | ---: | ---: |
-| Guest memory (`mem`) | ~2,103 MiB | ~275 MiB |
-| Host memory (`memhost`) | ~2,103 MiB | ~2,103 MiB |
-| Allocated RAM (`maxmem`) | 2,048 MiB | 2,048 MiB |
-| Reported guest utilization | ~103% | ~13.4% |
-
-These are measurements from one test VM, not a reduction in physical memory consumption.
-
-## Features
-
-- SNMPv2c and SNMPv3 through Net-SNMP; automatic RAM storage index discovery or explicit index.
-- Configurable polling interval, cache TTL and parallel polling.
-- Atomic local cache; no SNMP requests in the PVE status path.
-- Shared override logic for fast and full VM status queries.
-- Native memory fallback for missing, expired or invalid cache data.
-- Preserves `memhost` and `maxmem`; does not reclaim RAM or modify VM configuration.
-- Version-gated patching, package checksum verification, versioned backups and guarded rollback.
-- In-place upgrades, idempotent installation and systemd lifecycle management.
-
 ## Compatibility
 
 | Component | Support |
@@ -48,7 +24,7 @@ These are measurements from one test VM, not a reduction in physical memory cons
 
 ## Quick start
 
-Run on the PVE host as root:
+Use a PVE node within the supported package range and an SNMP-enabled guest. Back up the node first and run these commands on the PVE host as root during a maintenance window:
 
 ```bash
 apt install -y git python3 snmp
@@ -57,14 +33,14 @@ cd pve-snmp-memory
 sh install.sh
 ```
 
-The first invocation creates the example configuration if none exists and exits. Edit it before running the installer again:
+On a fresh install, the first invocation creates the example configuration and exits without patching PVE. If the configuration already exists, the installer can apply the patch immediately. For a fresh install, replace the example VM ID, guest address, and SNMP settings before rerunning:
 
 ```bash
 nano /etc/pve-snmp-memory.json
 sh install.sh
 ```
 
-The installer verifies the package, applies the patch, enables the collector and restarts the management services.
+The installer verifies the package, applies the patch, enables the collector, and restarts the management services. After a successful poll, [verify both VM status paths and compare `mem` with the collector sample](#verify-installation).
 
 ### Compatibility preflight and experimental versions
 
@@ -80,6 +56,17 @@ The check mode does not patch the installed module or restart services (it may c
 
 The same options are available directly as `python3 patcher.py check --force` and `python3 patcher.py apply --force`; direct apply does not restart services.
 
+## Features
+
+- SNMPv2c and SNMPv3 through Net-SNMP; automatic RAM storage index discovery or explicit index.
+- Configurable polling interval, cache TTL and parallel polling.
+- Atomic local cache; no SNMP requests in the PVE status path.
+- Shared override logic for fast and full VM status queries.
+- Native memory fallback for missing, expired or invalid cache data.
+- Preserves `memhost` and `maxmem`; does not reclaim RAM or modify VM configuration.
+- Version-gated patching, package checksum verification, versioned backups and guarded rollback.
+- In-place upgrades, idempotent installation and systemd lifecycle management.
+
 ## Configuration
 
 Configuration file: `/etc/pve-snmp-memory.json` (root-owned, mode 0600 recommended).
@@ -90,7 +77,7 @@ Configuration file: `/etc/pve-snmp-memory.json` (root-owned, mode 0600 recommend
   "cache_ttl_seconds": 30,
   "max_workers": 8,
   "vms": {
-    "101": {
+    "120": {
       "host": "192.0.2.1",
       "snmp_args": ["-v2c", "-c", "REPLACE_ME"],
       "index": 65536
@@ -138,6 +125,19 @@ Their product is the guest-reported used memory in bytes. The collector also val
 
 Prefer SNMPv3 with authPriv where available. Pass the appropriate Net-SNMP arguments through `snmp_args`. Protect the configuration file and never commit real credentials. Command-line SNMP credentials may be visible to local processes/users; use a trusted management network and restrict SNMP access.
 
+## Example
+
+Observed on a running RouterOS 7 VM with 2 GiB allocated RAM:
+
+| Metric | Native PVE | With pve-snmp-memory |
+| --- | ---: | ---: |
+| Guest memory (`mem`) | ~2,103 MiB | ~275 MiB |
+| Host memory (`memhost`) | ~2,103 MiB | ~2,103 MiB |
+| Allocated RAM (`maxmem`) | 2,048 MiB | 2,048 MiB |
+| Reported guest utilization | ~103% | ~13.4% |
+
+These are measurements from one test VM, not a reduction in physical memory consumption.
+
 ## How it works
 
 ```mermaid
@@ -168,19 +168,19 @@ Both fast and full PVE status paths use the same cache-validation helper. Only r
 systemctl status pve-snmp-memory
 python3 /opt/pve-snmp-memory/patcher.py status
 pvesh get /nodes/$(hostname)/qemu --output-format json-pretty
-pvesh get /nodes/$(hostname)/qemu/101/status/current --output-format json-pretty
+pvesh get /nodes/$(hostname)/qemu/120/status/current --output-format json-pretty
 ```
 
-Compare `mem` with the cached sample; `memhost` continues to report native host memory.
+Replace `120` with the VM ID from your configuration. Compare `mem` with the cached sample; `memhost` continues to report native host memory.
 
 ### Monitor the collector
 
 ```bash
 journalctl -u pve-snmp-memory -f
-watch -n 1 'stat -c "%y" /run/proxmox-rmem/101; head -n 1 /run/proxmox-rmem/101'
+watch -n 1 'stat -c "%y" /run/proxmox-rmem/120; head -n 1 /run/proxmox-rmem/120'
 ```
 
-The collector logs errors rather than every successful poll. Replace 101 with your VM ID.
+The collector logs errors rather than every successful poll. Replace `120` with your VM ID.
 
 ### Upgrade
 
